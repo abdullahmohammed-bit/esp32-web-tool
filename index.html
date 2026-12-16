@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,"><title>أداة ESP32 من المتصفح</title>
+<style>
+*{box-sizing:border-box}
+body{font:16px system-ui,"Segoe UI",Tahoma,sans-serif;margin:0;background:#0f1115;color:#e8e8e8;line-height:1.5}
+header{padding:14px 18px;background:#1a1d24;border-bottom:1px solid #2a2e38}
+header h1{margin:0;font-size:20px}
+main{max-width:860px;margin:0 auto;padding:12px}
+.card{background:#171a21;border:1px solid #2a2e38;border-radius:12px;padding:14px;margin:12px 0}
+.card h2{margin:0 0 10px;font-size:16px;color:#8ab4ff}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0}
+button,input,select{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid #444b5a;background:#2a2e38;color:#eee;min-height:44px}
+button{cursor:pointer}button:disabled{opacity:.4;cursor:not-allowed}
+button.p{background:#2f6fed;border-color:#2f6fed}button.d{background:#a83232;border-color:#a83232}
+#warn{background:#4a3a10;border:1px solid #8a6d1d;color:#ffe08a;padding:10px 14px;border-radius:10px;margin:12px 0}
+#bad{background:#4a1515;border:1px solid #a83232;color:#ffb3b3;padding:10px 14px;border-radius:10px;margin:12px 0;display:none}
+#status{font-weight:700}.ok{color:#7ddc8a}.no{color:#ff8a8a}
+pre{direction:ltr;text-align:left;white-space:pre-wrap;word-break:break-all;font:13px ui-monospace,Consolas,monospace;background:#000;border-radius:8px;padding:10px;margin:8px 0;overflow:auto}
+#con{height:300px}#log{max-height:260px}
+progress{width:100%;height:18px}
+input[type=text]{flex:1;min-width:160px;direction:ltr}
+small,.hint{color:#9aa3b2;font-size:13px}
+ol{margin:6px 0;padding-inline-start:22px}
+</style>
+</head>
+<body>
+<header><h1>أداة ESP32 من المتصفح</h1></header>
+<main>
+<div id="warn"><b>مهم:</b> الصفحة دي بتشتغل على <b>Chrome أو Edge على كمبيوتر</b> فقط. المتصفحات على الموبايل (وSafari وFirefox) مش بتدعم Web Serial. كل حاجة بتحصل جوه متصفحك، ومفيش حاجة بتتبعت لأي سيرفر.</div>
+<div id="bad"></div>
+
+<div class="card">
+  <h2>١. الاتصال</h2>
+  <div class="row">
+    <label>السرعة (baud)
+      <select id="baud"><option>115200</option><option>9600</option><option>57600</option><option>74880</option><option>230400</option><option>460800</option><option>921600</option></select>
+    </label>
+    <button class="p" id="connect">اختيار البورد والاتصال</button>
+    <button class="d" id="disconnect" disabled>قطع الاتصال</button>
+  </div>
+  <div>الحالة: <span id="status" class="no">غير متصل</span></div>
+  <div class="hint">هتظهر نافذة من المتصفح، اختار منفذ البورد (CP210x أو CH340 أو USB JTAG). لو مش ظاهر: جرّب كابل تاني (لازم كابل داتا) أو نزّل درايفر CP210x / CH340. اقفل Arduino IDE وأي Serial Monitor الأول لأنهم بيحجزوا المنفذ.</div>
+</div>
+
+<div class="card">
+  <h2>٢. الكونسول (الرسائل من البورد)</h2>
+  <pre id="con"></pre>
+  <div class="row">
+    <input type="text" id="line" placeholder="اكتب أمر واضغط Enter" disabled>
+    <button id="send" disabled>إرسال</button>
+    <select id="eol"><option value="crlf">CR+LF</option><option value="lf">LF</option><option value="cr">CR</option><option value="none">بدون</option></select>
+  </div>
+  <div class="row">
+    <button id="reset" disabled>ريسيت للبورد</button>
+    <button id="clear">مسح الشاشة</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>٣. أدوات esptool</h2>
+  <div class="row">
+    <button id="chipid" disabled>معلومات الشريحة (Chip ID)</button>
+    <button id="flashid" disabled>معلومات الفلاش</button>
+    <button id="mac" disabled>عنوان MAC</button>
+    <button class="d" id="erase" disabled>مسح الفلاش بالكامل</button>
+  </div>
+  <div class="hint">لو الاتصال فشل بـ "Failed to connect": امسك زرار <b>BOOT</b> في البورد، دوس الزرار هنا، وسيب BOOT لما يبدأ يشتغل. بعض البوردات بتحتاج كمان تدوس <b>EN</b> مرة واحدة وانت ماسك BOOT.</div>
+</div>
+
+<div class="card">
+  <h2>٤. رفع كود (ملف .bin)</h2>
+  <div class="row">
+    <input type="file" id="bin" accept=".bin">
+    <label>الأوفست (Offset) <input type="text" id="addr" value="0x10000" size="10"></label>
+    <label><input type="checkbox" id="eraseall"> مسح كل الفلاش قبل الرفع</label>
+  </div>
+  <div class="row"><button class="p" id="flash" disabled>رفع الملف على البورد</button></div>
+  <progress id="prog" value="0" max="100" hidden></progress>
+  <div class="hint">من Arduino IDE: Sketch ثم Export Compiled Binary (ملف الـ bin اللي من غير bootloader أو partitions). الأوفست <b>0x10000</b> لكود Arduino العادي. لو ملف merged كامل (فيه الـ bootloader) استخدم <b>0x0</b>. لو مش متأكد، لا تغيّر الافتراضي 0x10000.</div>
+</div>
+
+<div class="card">
+  <h2>سجل الأوامر</h2>
+  <pre id="log"></pre>
+  <div class="row"><button id="copylog">نسخ السجل</button><button id="clearlog">مسح السجل</button></div>
+  <div class="hint">لو حصلت مشكلة، انسخ السجل وابعته للمساعد.</div>
+</div>
+<p><small>مبنية على <a style="color:#8ab4ff" href="https://github.com/espressif/esptool-js">esptool-js</a> (Apache-2.0). شغالة محلياً في المتصفح.</small></p>
+</main>
+
+<script type="module">
+import { ESPLoader, Transport } from "./esptool.js";
+const $ = id => document.getElementById(id);
+const logEl = $("log"), conEl = $("con");
+const log = t => { logEl.textContent += t + "\n"; logEl.scrollTop = logEl.scrollHeight; };
+const showBad = t => { const b = $("bad"); b.style.display = t ? "block" : "none"; b.textContent = t || ""; };
+const hint = e => {
+  const m = String(e && e.message || e);
+  if (/Failed to connect|No serial data|Timed out/i.test(m)) return m + "\nنصيحة: امسك BOOT واضغط الزرار تاني، أو جرّب كابل داتا تاني. تأكد إن Arduino IDE مقفول.";
+  if (/Failed to open|in use|busy|InvalidStateError|NetworkError/i.test(m)) return m + "\nالمنفذ محجوز: اقفل Arduino IDE وأي Serial Monitor وأي تبويب تاني فاتح البورد.";
+  return m;
+};
+if (!("serial" in navigator)) {
+  showBad("المتصفح ده مش بيدعم Web Serial. افتح الصفحة من Chrome أو Edge على كمبيوتر.");
+  ["connect"].forEach(i => $(i).disabled = true);
+}
+
+let port = null, reader = null, readLoop = null, busy = false;
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+function ui() {
+  const conn = !!port, free = conn && !busy;
+  $("status").textContent = busy ? "esptool شغال..." : conn ? "متصل" : "غير متصل";
+  $("status").className = conn ? "ok" : "no";
+  $("disconnect").disabled = !conn || busy;
+  $("connect").disabled = conn || !("serial" in navigator);
+  ["chipid","flashid","mac","erase","flash","reset","send"].forEach(i => $(i).disabled = !free);
+  $("line").disabled = !free;
+}
+
+async function openConsole() {
+  await port.open({ baudRate: +$("baud").value });
+  reader = port.readable.getReader();
+  readLoop = (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) { conEl.textContent += dec.decode(value, { stream: true }); if (conEl.textContent.length > 200000) conEl.textContent = conEl.textContent.slice(-150000); conEl.scrollTop = conEl.scrollHeight; }
+      }
+    } catch (e) { log("قراءة الكونسول وقفت: " + e.message); }
+    finally { try { reader.releaseLock(); } catch {} }
+  })();
+}
+async function closeConsole() {
+  try { if (reader) await reader.cancel(); } catch {}
+  try { if (readLoop) await readLoop; } catch {}
+  reader = readLoop = null;
+  try { await port.close(); } catch {}
+}
+
+$("connect").onclick = async () => {
+  showBad("");
+  try {
+    port = await navigator.serial.requestPort();
+    await openConsole();
+    const i = port.getInfo ? port.getInfo() : {};
+    log("اتوصل. USB VID:PID = " + (i.usbVendorId != null ? i.usbVendorId.toString(16) + ":" + (i.usbProductId||0).toString(16) : "غير معروف") + " ، السرعة " + $("baud").value);
+  } catch (e) {
+    if (e.name !== "NotFoundError") showBad(hint(e)); // NotFoundError = user closed the picker
+    log("فشل الاتصال: " + e.message); port = null;
+  }
+  ui();
+};
+$("disconnect").onclick = async () => { await closeConsole(); port = null; log("اتقطع الاتصال"); ui(); };
+$("baud").onchange = async () => { if (port && !busy) { await closeConsole(); try { await openConsole(); log("السرعة بقت " + $("baud").value); } catch (e) { showBad(hint(e)); } } };
+async function sendLine() {
+  const t = $("line").value; if (!port || busy) return;
+  const w = port.writable.getWriter();
+  try { await w.write(enc.encode(t + ({crlf:"\r\n",lf:"\n",cr:"\r",none:""})[$("eol").value])); } finally { w.releaseLock(); }
+  $("line").value = "";
+}
+$("send").onclick = sendLine;
+$("line").addEventListener("keydown", e => { if (e.key === "Enter") sendLine(); });
+$("reset").onclick = async () => {
+  try { await port.setSignals({ dataTerminalReady: false, requestToSend: true }); await new Promise(r => setTimeout(r, 120)); await port.setSignals({ dataTerminalReady: false, requestToSend: false }); log("ريسيت اتبعت"); }
+  catch (e) { showBad(hint(e)); }
+};
+$("clear").onclick = () => conEl.textContent = "";
+$("clearlog").onclick = () => logEl.textContent = "";
+$("copylog").onclick = async () => { try { await navigator.clipboard.writeText(logEl.textContent); log("اتنسخ"); } catch { log("مقدرتش أنسخ، حدد النص وانسخه يدوي"); } };
+
+// Run an esptool action: stop the console, let esptool-js own the port, then restore the console.
+async function withLoader(title, fn) {
+  if (!port || busy) return;
+  busy = true; showBad(""); ui();
+  log("--- " + title + " ---");
+  await closeConsole();
+  const term = { clean() {}, writeLine: s => log(s), write: s => { logEl.textContent += s; } };
+  let transport;
+  try {
+    transport = new Transport(port, false);
+    const loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200, terminal: term });
+    const chip = await loader.main();
+    log("الشريحة: " + chip);
+    await fn(loader, chip);
+    log("تمام.");
+    try { await loader.after("hard_reset"); } catch {}
+  } catch (e) {
+    log("خطأ: " + (e.message || e)); showBad(hint(e));
+  } finally {
+    try { await transport.disconnect(); } catch {}
+    try { await openConsole(); } catch (e) { log("مقدرتش أرجّع الكونسول: " + e.message); }
+    busy = false; ui();
+  }
+}
+$("chipid").onclick = () => withLoader("Chip ID", async (l, chip) => {
+  log("الوصف: " + await l.chip.getChipDescription(l));
+  log("المميزات: " + (await l.chip.getChipFeatures(l)).join(", "));
+  log("الكريستال: " + await l.chip.getCrystalFreq(l) + " MHz");
+});
+$("flashid").onclick = () => withLoader("Flash ID", async l => {
+  const id = await l.readFlashId();
+  log("Flash ID: 0x" + id.toString(16));
+  try { const size = await l.getFlashSize(); log("حجم الفلاش: " + size / 1024 + " KB"); } catch {}
+});
+$("mac").onclick = () => withLoader("MAC", async l => { log("MAC: " + await l.chip.readMac(l)); });
+$("erase").onclick = () => { if (confirm("هتمسح كل الفلاش في البورد. متأكد؟")) withLoader("مسح الفلاش", async l => { await l.eraseFlash(); log("الفلاش اتمسح."); }); };
+$("flash").onclick = async () => {
+  const f = $("bin").files[0];
+  if (!f) { showBad("اختار ملف .bin الأول"); return; }
+  const addr = parseInt($("addr").value.trim(), 16);
+  if (!/^0x[0-9a-f]+$/i.test($("addr").value.trim()) || isNaN(addr)) { showBad("الأوفست لازم يكون بالشكل 0x10000"); return; }
+  if (!confirm("رفع " + f.name + " (" + f.size + " بايت) على " + $("addr").value + "؟")) return;
+  const data = new Uint8Array(await f.arrayBuffer());
+  const p = $("prog"); p.hidden = false; p.value = 0;
+  await withLoader("رفع " + f.name, async l => {
+    await l.writeFlash({
+      fileArray: [{ data, address: addr }],
+      flashMode: "keep", flashFreq: "keep", flashSize: "keep",
+      eraseAll: $("eraseall").checked, compress: true,
+      reportProgress: (i, w, t) => { p.value = (w / t) * 100; }
+    });
+    p.value = 100; log("الرفع خلص. البورد هيعمل ريسيت.");
+  });
+};
+ui();
+</script>
+</body></html>
