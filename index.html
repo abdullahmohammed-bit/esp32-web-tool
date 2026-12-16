@@ -405,111 +405,132 @@ function hexhead(buf, n = 16) { return Array.from(buf.slice(0, n)).map(b => b.to
 async function diagnose() {
   if (busy) return;
   const res = {}; const ctx = { baud: $("baud").value, espLog: "" };
-  const set = (id, state, info, err) => { res[id] = { state, info, err: err ? String(err) : "", why: state === "fail" ? explain(id, String(err)) : "" }; drawSteps(res); };
+  const set = (id, state, info, err) => { res[id] = { state, info: info || "", err: err ? String(err) : "", why: state === "fail" ? explain(id, String(err)) : "" }; drawSteps(res); };
+  const skip = (id, why) => { res[id] = { state: "skip", info: "اتخطّت: " + why, err: "", why: "" }; drawSteps(res); };
+  const errStr = e => (e && e.name && e.name !== "Error" ? e.name + ": " : "") + (e && e.message || e);
   $("repbox").style.display = "none"; showBad("");
   drawSteps(res);
-  // 1 env
   set("env", "ok", "serial" in navigator ? "Web Serial مدعوم" : "");
-  if (!("serial" in navigator)) { set("env", "fail", "", "navigator.serial is undefined"); res.env.why = "افتح الصفحة من Chrome أو Edge على كمبيوتر."; return finish(ctx, res); }
-  // 2 port: must be requested straight from the click gesture
+  if (!("serial" in navigator)) {
+    set("env", "fail", "", "navigator.serial is undefined"); res.env.why = "افتح الصفحة من Chrome أو Edge على كمبيوتر.";
+    for (const [id] of STEPS) if (!res[id]) skip(id, "المتصفح مش بيدعم Web Serial فمفيش أي حاجة ممكن تتجرّب.");
+    return finish(ctx, res);
+  }
+  // port picker must run straight from the click gesture
   try {
     if (port && !busy) { await closeConsole(); port = null; }
     port = await navigator.serial.requestPort();
     const i = port.getInfo ? port.getInfo() : {};
     ctx.vidpid = i.usbVendorId != null ? i.usbVendorId.toString(16) + ":" + (i.usbProductId || 0).toString(16) : "";
     set("port", "ok", ctx.vidpid ? "VID:PID " + ctx.vidpid : "اتختار");
-  } catch (e) { port = null; set("port", "fail", "", e.name + ": " + e.message); return finish(ctx, res); }
+  } catch (e) {
+    port = null; set("port", "fail", "", errStr(e));
+    for (const [id] of STEPS) if (!res[id]) skip(id, "مفيش منفذ مختار، وكل خطوة محتاجة منفذ.");
+    return finish(ctx, res);
+  }
   busy = true; ui();
   try {
-    // 3 open
-    try { await openConsole(); set("open", "ok", ctx.baud + " baud"); }
-    catch (e) { set("open", "fail", "", e.name + ": " + e.message); return finish(ctx, res); }
-    // 4 boot output after a reset
-    set("boot", "run", "بنعمل ريسيت ونسمع 4 ثواني...");
-    rxCap = []; await pulseReset(); ctx.bootText = await listen(4000);
-    const notes = analyzeBoot(ctx.bootText);
-    set("boot", "ok", ctx.bootText.trim() ? "اتقرا " + ctx.bootText.length + " حرف" : "مفيش رسايل");
-    res.boot.why = notes.join("\n"); if (notes.length) res.boot.state = "ok"; drawSteps(res);
-    // 5-8 esptool
-    await closeConsole();
-    const term = { clean() {}, writeLine: s => { ctx.espLog += s + "\n"; log(s); }, write: s => { ctx.espLog += s; logEl.textContent += s; } };
-    let transport, loader;
-    try {
-      set("connect", "run", "بنكلم الـ bootloader...");
-      transport = new Transport(port, false);
-      loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200, terminal: term });
-      ctx.chip = await loader.main();
-      set("connect", "ok", "اتصل: " + ctx.chip);
-    } catch (e) {
-      set("connect", "fail", "", (e.name || "Error") + ": " + (e.message || e));
-      ["chip", "flash", "mac", "sec", "ptable", "fw"].forEach(k => res[k] = { state: "skip", info: "اتخطّت لأن الاتصال فشل" }); drawSteps(res);
-      try { await transport.disconnect(); } catch {}
-      try { await openConsole(); } catch {}
-      return finish(ctx, res);
-    }
-    const attempt = async (id, fn) => { try { const info = await fn(); set(id, "ok", info); } catch (e) { set(id, "fail", "", (e.name || "Error") + ": " + (e.message || e)); } };
-    await attempt("chip", async () => {
-      ctx.desc = await loader.chip.getChipDescription(loader);
-      ctx.features = (await loader.chip.getChipFeatures(loader)).join(", ");
-      ctx.crystal = (await loader.chip.getCrystalFreq(loader)) + " MHz";
-      return ctx.desc + " | " + ctx.features + " | " + ctx.crystal;
-    });
-    await attempt("flash", async () => {
-      const id = await loader.readFlashId(); ctx.flashid = "0x" + id.toString(16);
-      let sz = ""; try { sz = (await loader.getFlashSize()) / 1024 + " KB"; ctx.flashsize = sz; } catch {}
-      if (/^0x(0|ffffff)$/i.test(ctx.flashid)) throw new Error("Flash ID = " + ctx.flashid + " (الفلاش مش بيرد)");
-      return ctx.flashid + (sz ? " | " + sz : "");
-    });
-    await attempt("mac", async () => { ctx.mac = await loader.chip.readMac(loader); return ctx.mac; });
-    await attempt("sec", async () => {
-      const lines = [];
+    // open console (own try: a failure here must not end the run)
+    let consoleOpen = false;
+    try { await openConsole(); consoleOpen = true; set("open", "ok", ctx.baud + " baud"); }
+    catch (e) { set("open", "fail", "", errStr(e)); }
+    // boot capture
+    if (consoleOpen) {
       try {
-        const si = await loader.getSecurityInfo();
-        const on = Object.entries(si.parsedFlags).filter(([, v]) => v).map(([k]) => k);
-        lines.push("flags: " + (on.length ? on.join(", ") : "لا يوجد حماية مفعلة") + " | flash_crypt_cnt=" + si.flashCryptCnt);
-        ctx.secnote = (si.parsedFlags.SECURE_BOOT_EN ? "Secure Boot مفعل. " : "") + (popcount(si.flashCryptCnt) % 2 ? "Flash Encryption مفعل. " : "");
+        set("boot", "run", "بنعمل ريسيت ونسمع 4 ثواني...");
+        rxCap = []; await pulseReset(); ctx.bootText = await listen(4000);
+        const notes = analyzeBoot(ctx.bootText);
+        set("boot", "ok", ctx.bootText.trim() ? "اتقرا " + ctx.bootText.length + " حرف" : "مفيش رسايل");
+        res.boot.why = notes.join("\n"); drawSteps(res);
+      } catch (e) { rxCap = null; set("boot", "fail", "", errStr(e)); }
+    } else skip("boot", "فتح المنفذ فشل فمقدرتش أقرا رسايل البورد.");
+    // esptool phase: try anyway, even if the console could not open (esptool opens the port itself)
+    try { await closeConsole(); } catch {}
+    const term = { clean() {}, writeLine: s => { ctx.espLog += s + "\n"; log(s); }, write: s => { ctx.espLog += s; logEl.textContent += s; } };
+    let transport = null, loader = null, connected = false;
+    for (let attempt = 1; attempt <= 2 && !connected; attempt++) {
+      try {
+        set("connect", "run", "محاولة " + attempt + " من 2: بنكلم الـ bootloader...");
+        ctx.espLog += "--- محاولة اتصال " + attempt + " ---\n";
+        transport = new Transport(port, false);
+        loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200, terminal: term });
+        ctx.chip = await loader.main(); connected = true;
+        set("connect", "ok", "اتصل: " + ctx.chip + (attempt > 1 ? " (من المحاولة " + attempt + ")" : ""));
       } catch (e) {
-        // original ESP32 does not implement GET_SECURITY_INFO: read eFuse block 0 word 0 directly
-        if (/ESP32/.test(ctx.chip) && !/ESP32-(S|C|H|P)/.test(ctx.chip)) {
-          const w0 = await loader.readReg(0x3FF5A000);
-          const rdDis = (w0 >>> 16) & 0xF, crypt = (w0 >>> 20) & 0x7F;
-          lines.push("RD_DIS(read-protect)=0x" + rdDis.toString(16) + " | FLASH_CRYPT_CNT=" + crypt);
-          ctx.secnote = (popcount(crypt) % 2 ? "Flash Encryption مفعل (ممكن يمنع قراءة الفلاش ورفع كود عادي). " : "") + (rdDis ? "فيه eFuse blocks محمية ضد القراءة. " : "");
-        } else throw new Error("GET_SECURITY_INFO غير مدعوم: " + (e.message || e));
+        ctx.connErr = (ctx.connErr ? ctx.connErr + "\n" : "") + "محاولة " + attempt + ": " + errStr(e);
+        set("connect", "fail", "", ctx.connErr);
+        try { await transport.disconnect(); } catch {}
+        transport = null; loader = null; await sleep(500);
       }
-      ctx.sec = lines.join(" ; ");
-      return ctx.sec + (ctx.secnote ? " | " + ctx.secnote : " | مفيش حماية مفعلة");
-    });
-    let flashReadable = true;
-    await attempt("ptable", async () => {
-      let buf;
-      try { buf = await loader.readFlash(0x8000, 0x1000); } catch (e) { flashReadable = false; throw e; }
-      const pt = parsePT(buf); ctx.pt = pt;
-      if (!pt.entries.length) { const k = kind(buf); throw new Error("مفيش جدول أقسام صالح عند 0x8000 (" + (k === "blank" ? "الفلاش فاضي = كله FF" : "بيانات غير معروفة: " + hexhead(buf)) + ")"); }
-      return pt.entries.map(e => e.name + " [" + e.type + "/" + e.sub + "] @" + hx(e.off) + " size " + hx(e.size)).join("\n") + (pt.md5 ? "\n(فيه MD5)" : "");
-    });
-    await attempt("fw", async () => {
-      if (!flashReadable) throw new Error("اتخطّت: قراءة الفلاش فشلت في الخطوة اللي قبلها");
-      const blAddr = /ESP32-(S3|C\d|H2|P4)/.test(ctx.chip) ? 0 : 0x1000;
-      const app = (ctx.pt && ctx.pt.entries.find(e => e.type === "app")) ? ctx.pt.entries.find(e => e.type === "app").off : 0x10000;
-      const rd = async a => await loader.readFlash(a, 0x1000);
-      const bl = await rd(blAddr), ap = await rd(app);
-      const kb = kind(bl), ka = kind(ap);
-      ctx.fwinfo = "bootloader@" + hx(blAddr) + ": " + kb + " (" + hexhead(bl) + ") ; app@" + hx(app) + ": " + ka + " (" + hexhead(ap) + ")";
-      const verdict = (kb === "blank" && ka === "blank") ? "الفلاش فاضي تماماً: البورد عمره ما اترفع عليه كود (أو اتمسح)."
-        : (kb === "image" && ka === "image") ? "الـ bootloader والتطبيق موجودين وهيدرهم سليم: الكود اترفع قبل كده. لو البورد بيفشل فالمشكلة في الكود نفسه أو الإعدادات، مش في الرفع."
-        : (kb === "image" && ka === "blank") ? "الـ bootloader موجود بس مفيش تطبيق: الرفع الأخير ما كملش أو اتعمل على أوفست غلط."
-        : (kb === "blank" && ka === "image") ? "فيه تطبيق بس مفيش bootloader: غالباً رفعت الملف الغلط أو على 0x0 بدل 0x10000 أو العكس."
-        : "المحتوى مش بالشكل المتوقع (ممكن Flash Encryption، أو أوفست مختلف، أو بيانات تالفة). انسخ التقرير وابعته.";
-      ctx.fwverdict = verdict;
-      if (kb === "other" || ka === "other") res.fw_note = verdict;
-      return ctx.fwinfo + "\n=> " + verdict;
-    });
-    try { await loader.after("hard_reset"); } catch {}
-    try { await transport.disconnect(); } catch {}
-    // 9 after
-    try { await openConsole(); rxCap = []; ctx.afterText = await listen(3000); set("after", "ok", ctx.afterText.trim() ? "اتقرا " + ctx.afterText.length + " حرف" : "مفيش رسايل"); }
-    catch (e) { set("after", "fail", "", e.name + ": " + e.message); }
+    }
+    const attempt = async (id, fn) => { try { const info = await fn(); set(id, "ok", info); return true; } catch (e) { set(id, "fail", "", errStr(e)); return false; } };
+    const need = id => skip(id, "محتاجة اتصال شغال بالـ bootloader، والاتصال فشل (الخطوة 5). لو الاتصال نجح مرة تانية هتتجرّب.");
+    if (connected) {
+      await attempt("chip", async () => {
+        ctx.desc = await loader.chip.getChipDescription(loader);
+        ctx.features = (await loader.chip.getChipFeatures(loader)).join(", ");
+        ctx.crystal = (await loader.chip.getCrystalFreq(loader)) + " MHz";
+        return ctx.desc + " | " + ctx.features + " | " + ctx.crystal;
+      });
+      await attempt("flash", async () => {
+        const id = await loader.readFlashId(); ctx.flashid = "0x" + id.toString(16);
+        let sz = ""; try { sz = (await loader.getFlashSize()) / 1024 + " KB"; ctx.flashsize = sz; } catch {}
+        if (/^0x(0|ffffff)$/i.test(ctx.flashid)) throw new Error("Flash ID = " + ctx.flashid + " (الفلاش مش بيرد)");
+        return ctx.flashid + (sz ? " | " + sz : "");
+      });
+      await attempt("mac", async () => { ctx.mac = await loader.chip.readMac(loader); return ctx.mac; });
+      await attempt("sec", async () => {
+        const lines = [];
+        try {
+          const si = await loader.getSecurityInfo();
+          const on = Object.entries(si.parsedFlags).filter(([, v]) => v).map(([k]) => k);
+          lines.push("flags: " + (on.length ? on.join(", ") : "لا يوجد حماية مفعلة") + " | flash_crypt_cnt=" + si.flashCryptCnt);
+          ctx.secnote = (si.parsedFlags.SECURE_BOOT_EN ? "Secure Boot مفعل. " : "") + (popcount(si.flashCryptCnt) % 2 ? "Flash Encryption مفعل. " : "");
+        } catch (e) {
+          if (/ESP32/.test(ctx.chip) && !/ESP32-(S|C|H|P)/.test(ctx.chip)) {
+            const w0 = await loader.readReg(0x3FF5A000);
+            const rdDis = (w0 >>> 16) & 0xF, crypt = (w0 >>> 20) & 0x7F;
+            lines.push("RD_DIS(read-protect)=0x" + rdDis.toString(16) + " | FLASH_CRYPT_CNT=" + crypt);
+            ctx.secnote = (popcount(crypt) % 2 ? "Flash Encryption مفعل (ممكن يمنع قراءة الفلاش ورفع كود عادي). " : "") + (rdDis ? "فيه eFuse blocks محمية ضد القراءة. " : "");
+          } else throw new Error("GET_SECURITY_INFO غير مدعوم: " + (e.message || e));
+        }
+        ctx.sec = lines.join(" ; ");
+        return ctx.sec + (ctx.secnote ? " | " + ctx.secnote : " | مفيش حماية مفعلة");
+      });
+      let flashReadable = true;
+      await attempt("ptable", async () => {
+        let buf;
+        try { buf = await loader.readFlash(0x8000, 0x1000); } catch (e) { flashReadable = false; throw e; }
+        const pt = parsePT(buf); ctx.pt = pt;
+        if (!pt.entries.length) { const k = kind(buf); throw new Error("مفيش جدول أقسام صالح عند 0x8000 (" + (k === "blank" ? "الفلاش فاضي = كله FF" : "بيانات غير معروفة: " + hexhead(buf)) + ")"); }
+        return pt.entries.map(e => e.name + " [" + e.type + "/" + e.sub + "] @" + hx(e.off) + " size " + hx(e.size)).join("\n") + (pt.md5 ? "\n(فيه MD5)" : "");
+      });
+      // flash content: attempted even if the partition table was missing or unparsable; only skipped if flash reads themselves fail
+      if (!flashReadable) skip("fw", "قراءة الفلاش نفسها فشلت في خطوة جدول الأقسام (مش ممكن أقرا أي عنوان).");
+      else await attempt("fw", async () => {
+        const blAddr = /ESP32-(S3|C\d|H2|P4)/.test(ctx.chip) ? 0 : 0x1000;
+        const appE = ctx.pt && ctx.pt.entries.find(e => e.type === "app");
+        const app = appE ? appE.off : 0x10000;
+        const rd = async a => await loader.readFlash(a, 0x1000);
+        const bl = await rd(blAddr), ap = await rd(app);
+        const kb = kind(bl), ka = kind(ap);
+        ctx.fwinfo = "bootloader@" + hx(blAddr) + ": " + kb + " (" + hexhead(bl) + ") ; app@" + hx(app) + ": " + ka + " (" + hexhead(ap) + ")";
+        const verdict = (kb === "blank" && ka === "blank") ? "الفلاش فاضي تماماً: البورد عمره ما اترفع عليه كود (أو اتمسح)."
+          : (kb === "image" && ka === "image") ? "الـ bootloader والتطبيق موجودين وهيدرهم سليم: الكود اترفع قبل كده. لو البورد بيفشل فالمشكلة في الكود نفسه أو الإعدادات، مش في الرفع."
+          : (kb === "image" && ka === "blank") ? "الـ bootloader موجود بس مفيش تطبيق: الرفع الأخير ما كملش أو اتعمل على أوفست غلط."
+          : (kb === "blank" && ka === "image") ? "فيه تطبيق بس مفيش bootloader: غالباً رفعت الملف الغلط أو على 0x0 بدل 0x10000 أو العكس."
+          : "المحتوى مش بالشكل المتوقع (ممكن Flash Encryption، أو أوفست مختلف، أو بيانات تالفة). انسخ التقرير وابعته.";
+        ctx.fwverdict = verdict;
+        return ctx.fwinfo + "\n=> " + verdict;
+      });
+      try { await loader.after("hard_reset"); } catch {}
+    } else {
+      ["chip", "flash", "mac", "sec", "ptable", "fw"].forEach(need);
+    }
+    try { if (transport) await transport.disconnect(); } catch {}
+    // final serial capture always runs
+    try { await openConsole(); await pulseReset(); rxCap = []; ctx.afterText = await listen(3000); set("after", "ok", ctx.afterText.trim() ? "اتقرا " + ctx.afterText.length + " حرف" : "مفيش رسايل"); }
+    catch (e) { rxCap = null; set("after", "fail", "", errStr(e)); }
   } finally { busy = false; ui(); }
   finish(ctx, res);
 }
