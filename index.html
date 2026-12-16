@@ -54,15 +54,20 @@ details summary{cursor:pointer;color:#8ab4ff}
     <div id="repmsg" class="hint"></div>
   </div>
   <details style="margin-top:12px" id="aidet"><summary>تحليل بالـAI (اختياري، مقفول افتراضياً)</summary>
-    <div class="hint" style="margin:8px 0">مقفول ومش مطلوب. لو فعّلته وكتبت مفتاحك، الصفحة بتبعت التقرير من متصفحك مباشرةً للعنوان اللي تحدده (أي خدمة بتدعم صيغة OpenAI chat/completions) وتعرض التحليل هنا. مفيش مفتاح أو خدمة محطوطة في الصفحة. من غير مفتاح، نسخ التقرير هو الطريق وبتبعته للمساعد. ممكن الخدمة اللي تختارها تكون مدفوعة، ده على حسابك انت.</div>
+    <div class="hint" style="margin:8px 0">مقفول ومش مطلوب. لو فعّلته وكتبت مفتاحك، الصفحة بتعرضلك معاينة للنص اللي هيطلع، وبعد ما تأكّد بتبعت التقرير من متصفحك مباشرةً للعنوان اللي تحدده (أي خدمة بتدعم صيغة OpenAI chat/completions) وتعرض التحليل هنا. مفيش مفتاح أو خدمة محطوطة في الصفحة. من غير مفتاح، نسخ التقرير هو الطريق وبتبعته للمساعد. ممكن الخدمة اللي تختارها تكون مدفوعة، ده على حسابك انت.</div>
     <label class="row"><input type="checkbox" id="aion"> تفعيل تحليل الـAI</label>
     <div id="aifields" style="display:none">
       <div class="row"><label style="width:100%">العنوان الأساسي (Base URL) مثل https://.../v1<input class="w" id="aiurl" placeholder="https://example.com/v1"></label></div>
       <div class="row"><label style="width:100%">اسم الموديل<input class="w" id="aimodel" placeholder="model-name"></label></div>
       <div class="row"><label style="width:100%">مفتاح الـAPI بتاعك<input class="w" id="aikey" type="password" autocomplete="off"></label></div>
-      <label class="row"><input type="checkbox" id="airem"> احفظ الإعدادات والمفتاح على الجهاز ده فقط (localStorage)</label>
+      <div class="hint">المفتاح مش بيتحفظ في المتصفح ولا على الجهاز. بيفضل في الخانة دي لحد ما تقفل الصفحة أو تعمل Refresh. وقبل أي إرسال بتظهرلك معاينة للنص اللي هيطلع بالظبط، ومش بيتبعت حاجة غير لما تأكّد.</div>
       <div class="row"><button id="aigo">حلّل التقرير</button></div>
       <div id="aistate" class="hint"></div>
+      <div id="aiprev" style="display:none">
+        <div class="hint" id="aiprevhead"></div>
+        <pre id="aiprevtext" style="max-height:240px"></pre>
+        <div class="row"><button class="p" id="aisend">تأكيد وإرسال</button><button id="aicancel">إلغاء</button></div>
+      </div>
       <pre id="aiout" style="display:none"></pre>
     </div>
     <div id="ainokey" class="hint">التحليل بالـAI محتاج مفتاح. من غيره: انسخ التقرير وابعته للمساعد.</div>
@@ -539,10 +544,11 @@ function finish(ctx, res) {
   for (const [id] of STEPS) if (!res[id]) res[id] = { state: "skip", info: "اتخطّت" };
   drawSteps(res);
   const ok = STEPS.filter(([id]) => res[id].state === "ok").length, fail = STEPS.filter(([id]) => res[id].state === "fail").length;
-  lastReport = buildReport(ctx, res);
+  lastReport = redact(buildReport(ctx, res));
   $("report").textContent = lastReport; $("repbox").style.display = "block";
   $("repmsg").textContent = fail ? ("فيه " + fail + " خطوة فشلت. انسخ التقرير وابعته للمساعد.") : "كل الخطوات نجحت. لو لسه الرفع بيفشل، ابعت التقرير برضو.";
-  if ($("aion").checked && $("aikey").value.trim()) runAI();
+  aiHide();
+  if ($("aion").checked && $("aikey").value.trim()) $("aistate").textContent = "التشخيص خلص. دوس «حلّل التقرير» وهتشوف معاينة قبل أي إرسال.";
   ui();
 }
 $("diagbtn").onclick = diagnose;
@@ -554,33 +560,61 @@ $("repshare").onclick = async () => {
   if (navigator.share) { try { await navigator.share({ title: "تقرير ESP32", text: lastReport }); } catch {} }
   else { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lastReport], { type: "text/plain" })); a.download = "esp32-report.txt"; a.click(); $("repmsg").textContent = "المشاركة مش مدعومة هنا فنزّلت التقرير كملف txt."; }
 };
-// Optional AI (off by default). Settings live only in this browser; nothing is in the repo.
-const AIK = "esp32tool.ai";
-try { const sv = JSON.parse(localStorage.getItem(AIK) || "null"); if (sv) { $("aiurl").value = sv.url || ""; $("aimodel").value = sv.model || ""; $("aikey").value = sv.key || ""; $("airem").checked = true; } } catch {}
-function aiSave() {
-  try { if ($("airem").checked) localStorage.setItem(AIK, JSON.stringify({ url: $("aiurl").value, model: $("aimodel").value, key: $("aikey").value })); else localStorage.removeItem(AIK); } catch {}
+// Optional AI (off by default). Nothing here is stored: the key lives only in its field for this page
+// load, it is never written into the report, and nothing leaves the browser until a preview is confirmed.
+function redact(s) {
+  let t = String(s == null ? "" : s);
+  const key = $("aikey").value.trim();
+  if (key.length >= 8) t = t.split(key).join("[محذوف]");
+  return t
+    .replace(/\bsk-[A-Za-z0-9_\-]{8,}/g, "[محذوف]")
+    .replace(/\bAIza[0-9A-Za-z_\-]{20,}/g, "[محذوف]")
+    .replace(/\bgh[pousr]_[A-Za-z0-9]{16,}/g, "[محذوف]")
+    .replace(/\bxox[abprs]-[A-Za-z0-9\-]{8,}/g, "[محذوف]")
+    .replace(/\bAKIA[0-9A-Z]{16}\b/g, "[محذوف]")
+    .replace(/(bearer\s+)[A-Za-z0-9._\-]{8,}/gi, "$1[محذوف]")
+    .replace(/((?:api[_-]?key|token|secret|password)\s*["']?\s*[:=]\s*["']?)[A-Za-z0-9._\-]{8,}/gi, "$1[محذوف]");
 }
-["aiurl", "aimodel", "aikey", "airem"].forEach(i => $(i).addEventListener("change", aiSave));
-$("aion").onchange = () => { $("aifields").style.display = $("aion").checked ? "block" : "none"; };
-async function runAI() {
-  const out = $("aiout"), st = $("aistate");
+let aiPending = null;
+function aiHide() { aiPending = null; const box = $("aiprev"); if (box) box.style.display = "none"; }
+$("aion").onchange = () => { $("aifields").style.display = $("aion").checked ? "block" : "none"; if (!$("aion").checked) aiHide(); };
+function runAI() {
+  const st = $("aistate"), out = $("aiout");
+  aiHide(); out.style.display = "none"; out.textContent = "";
   if (!$("aion").checked) return;
   const key = $("aikey").value.trim(), base = $("aiurl").value.trim().replace(/\/+$/, ""), model = $("aimodel").value.trim();
-  out.style.display = "block";
-  if (!key) { out.textContent = "التحليل بالـAI محتاج مفتاح API. اكتبه فوق، أو انسخ التقرير وابعته للمساعد."; return; }
-  if (!/^https:\/\//.test(base) || !model) { out.textContent = "اكتب عنوان يبدأ بـ https:// واسم الموديل."; return; }
-  if (!lastReport) { out.textContent = "شغّل التشخيص الأول."; return; }
-  out.textContent = "جاري التحليل..."; st.textContent = "التقرير بيتبعت دلوقتي إلى: " + new URL(base).host;
+  if (!key) { st.textContent = "التحليل بالـAI محتاج مفتاح API. اكتبه فوق، أو انسخ التقرير وابعته للمساعد."; return; }
+  if (!/^https:\/\//.test(base) || !model) { st.textContent = "اكتب عنوان يبدأ بـ https:// واسم الموديل."; return; }
+  if (!lastReport) { st.textContent = "شغّل التشخيص الأول."; return; }
+  let host = "";
+  try { host = new URL(base).host; } catch { st.textContent = "العنوان مش صحيح."; return; }
+  const text = redact(lastReport);
+  aiPending = { base: base, model: model, text: text, host: host };
+  $("aiprevhead").textContent = "دي معاينة: النص اللي تحت هو بالظبط اللي هيتبعت لـ " + host + " بالموديل " + model + ". المفتاح مش جوه النص، بيروح في هيدر الطلب بس، ومش بيتحفظ. راجعه وبعدين أكّد.";
+  $("aiprevtext").textContent = text;
+  $("aiprev").style.display = "block";
+  st.textContent = "لسه مفيش حاجة اتبعتت. شوف المعاينة وقرر.";
+  $("aiprev").scrollIntoView({ block: "nearest" });
+}
+$("aigo").onclick = runAI;
+$("aicancel").onclick = () => { aiHide(); $("aistate").textContent = "اتلغى. مفيش حاجة اتبعتت."; };
+$("aisend").onclick = async () => {
+  const st = $("aistate"), out = $("aiout");
+  if (!aiPending) { st.textContent = "اعمل المعاينة الأول."; return; }
+  const key = $("aikey").value.trim();
+  const pending = aiPending;
+  aiHide();
+  if (!key) { st.textContent = "خانة المفتاح فضيت. اكتب المفتاح تاني واعمل المعاينة."; return; }
+  out.style.display = "block"; out.textContent = "جاري التحليل..."; st.textContent = "بيتبعت دلوقتي إلى: " + pending.host;
   try {
-    const r = await fetch(base + "/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
-      body: JSON.stringify({ model, messages: [
+    const r = await fetch(pending.base + "/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+      body: JSON.stringify({ model: pending.model, messages: [
         { role: "system", content: "You are an ESP32 hardware/firmware debugging assistant. From the diagnostic report, state the most likely root cause of why code uploads fail and give short numbered fixes. Say what is uncertain. Answer in Egyptian Arabic." },
-        { role: "user", content: lastReport } ] }) });
+        { role: "user", content: pending.text } ] }) });
     const j = await r.json();
     out.textContent = j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : ("رد غير متوقع من الخدمة (" + r.status + "): " + JSON.stringify(j).slice(0, 500));
   } catch (e) { out.textContent = "فشل الطلب: " + e.message + "\n(ممكن الخدمة مش بتسمح بالطلبات من المتصفح CORS.)"; }
-}
-$("aigo").onclick = runAI;
+};
 
 ui();
 </script>
