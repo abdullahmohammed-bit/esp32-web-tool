@@ -25,6 +25,15 @@ progress{width:100%;height:18px}
 input[type=text]{flex:1;min-width:160px;direction:ltr}
 small,.hint{color:#9aa3b2;font-size:13px}
 ol{margin:6px 0;padding-inline-start:22px}
+
+#diagbtn{width:100%;font-size:22px;font-weight:700;padding:18px;background:#1f9d55;border-color:#1f9d55;min-height:64px}
+.step{padding:8px 10px;border-radius:8px;margin:6px 0;background:#1d212a;border-inline-start:5px solid #555}
+.step.ok{border-color:#2fbf71}.step.fail{border-color:#e05252}.step.run{border-color:#e0b252}.step.skip{border-color:#777}
+.step .info{white-space:pre-wrap}.step b{display:block}.step .why{color:#ffd9a0;font-size:14px;margin-top:4px;white-space:pre-wrap}
+.step .err{direction:ltr;text-align:left;font:12px ui-monospace,Consolas,monospace;color:#ffb3b3;white-space:pre-wrap;word-break:break-all}
+#report{max-height:340px;user-select:all}
+textarea,input.w{font:inherit;padding:8px;border-radius:8px;border:1px solid #444b5a;background:#0b0d11;color:#eee;width:100%;direction:ltr}
+details summary{cursor:pointer;color:#8ab4ff}
 </style>
 </head>
 <body>
@@ -32,6 +41,34 @@ ol{margin:6px 0;padding-inline-start:22px}
 <main>
 <div id="warn"><b>مهم:</b> الصفحة دي بتشتغل على <b>Chrome أو Edge على كمبيوتر</b> فقط. المتصفحات على الموبايل (وSafari وFirefox) مش بتدعم Web Serial. كل حاجة بتحصل جوه متصفحك، ومفيش حاجة بتتبعت لأي سيرفر.</div>
 <div id="bad"></div>
+
+<div class="card" id="diagcard">
+  <h2>تشخيص تلقائي</h2>
+  <button id="diagbtn">شخّص المشكلة</button>
+  <div class="hint" style="margin-top:6px">بتختار البورد من نافذة المتصفح، وبعدين الصفحة بتجرّب كل حاجة لوحدها (اتصال، شريحة، فلاش، MAC، قراءة الرسائل) وبتطلع تقرير تنسخه وتبعته للمساعد. ممكن تحتاج تمسك زرار BOOT وانت بتدوس الزرار.</div>
+  <div id="steps"></div>
+  <div id="repbox" style="display:none">
+    <h2 style="margin-top:14px">التقرير</h2>
+    <pre id="report"></pre>
+    <div class="row"><button class="p" id="repcopy">نسخ التقرير</button><button id="repshare">مشاركة</button></div>
+    <div id="repmsg" class="hint"></div>
+  </div>
+  <details style="margin-top:12px" id="aidet"><summary>تحليل بالـAI (اختياري، مقفول افتراضياً)</summary>
+    <div class="hint" style="margin:8px 0">مقفول ومش مطلوب. لو فعّلته وكتبت مفتاحك، الصفحة بتبعت التقرير من متصفحك مباشرةً للعنوان اللي تحدده (أي خدمة بتدعم صيغة OpenAI chat/completions) وتعرض التحليل هنا. مفيش مفتاح أو خدمة محطوطة في الصفحة. من غير مفتاح، نسخ التقرير هو الطريق وبتبعته للمساعد. ممكن الخدمة اللي تختارها تكون مدفوعة، ده على حسابك انت.</div>
+    <label class="row"><input type="checkbox" id="aion"> تفعيل تحليل الـAI</label>
+    <div id="aifields" style="display:none">
+      <div class="row"><label style="width:100%">العنوان الأساسي (Base URL) مثل https://.../v1<input class="w" id="aiurl" placeholder="https://example.com/v1"></label></div>
+      <div class="row"><label style="width:100%">اسم الموديل<input class="w" id="aimodel" placeholder="model-name"></label></div>
+      <div class="row"><label style="width:100%">مفتاح الـAPI بتاعك<input class="w" id="aikey" type="password" autocomplete="off"></label></div>
+      <label class="row"><input type="checkbox" id="airem"> احفظ الإعدادات والمفتاح على الجهاز ده فقط (localStorage)</label>
+      <div class="row"><button id="aigo">حلّل التقرير</button></div>
+      <div id="aistate" class="hint"></div>
+      <pre id="aiout" style="display:none"></pre>
+    </div>
+    <div id="ainokey" class="hint">التحليل بالـAI محتاج مفتاح. من غيره: انسخ التقرير وابعته للمساعد.</div>
+  </details>
+</div>
+
 
 <div class="card">
   <h2>١. الاتصال</h2>
@@ -109,7 +146,7 @@ if (!("serial" in navigator)) {
   ["connect"].forEach(i => $(i).disabled = true);
 }
 
-let port = null, reader = null, readLoop = null, busy = false;
+let port = null, reader = null, readLoop = null, busy = false, rxCap = null;
 const enc = new TextEncoder(), dec = new TextDecoder();
 
 function ui() {
@@ -120,6 +157,7 @@ function ui() {
   $("connect").disabled = conn || !("serial" in navigator);
   ["chipid","flashid","mac","erase","flash","reset","send"].forEach(i => $(i).disabled = !free);
   $("line").disabled = !free;
+  $("diagbtn").disabled = busy || !("serial" in navigator);
 }
 
 async function openConsole() {
@@ -130,7 +168,7 @@ async function openConsole() {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        if (value) { conEl.textContent += dec.decode(value, { stream: true }); if (conEl.textContent.length > 200000) conEl.textContent = conEl.textContent.slice(-150000); conEl.scrollTop = conEl.scrollHeight; }
+        if (value) { const _t = dec.decode(value, { stream: true }); if (rxCap) rxCap.push(value); conEl.textContent += _t; if (conEl.textContent.length > 200000) conEl.textContent = conEl.textContent.slice(-150000); conEl.scrollTop = conEl.scrollHeight; }
       }
     } catch (e) { log("قراءة الكونسول وقفت: " + e.message); }
     finally { try { reader.releaseLock(); } catch {} }
@@ -228,6 +266,301 @@ $("flash").onclick = async () => {
     p.value = 100; log("الرفع خلص. البورد هيعمل ريسيت.");
   });
 };
+
+// ================= Diagnostics =================
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const STEPS = [
+  ["env", "المتصفح ودعم Web Serial"],
+  ["port", "اختيار المنفذ"],
+  ["open", "فتح المنفذ"],
+  ["boot", "قراءة رسائل البورد بعد ريسيت"],
+  ["connect", "الاتصال بالشريحة (bootloader)"],
+  ["chip", "معلومات الشريحة"],
+  ["flash", "الفلاش (ID والحجم)"],
+  ["mac", "عنوان MAC"],
+  ["sec", "الحماية و eFuse (أساسي)"],
+  ["ptable", "جدول الأقسام (Partition table @0x8000)"],
+  ["fw", "فحص محتوى الفلاش (bootloader والتطبيق)"],
+  ["after", "قراءة الرسائل بعد إعادة التشغيل"]
+];
+const EXPLAIN = {
+  port: [[/NotFound|No port selected/i, "مفيش منفذ اتختار أو النافذة اتقفلت. لو مفيش منفذ ظاهر في القائمة: الكابل غالباً شحن بس (جرّب كابل داتا تاني)، أو الدرايفر ناقص (CP210x أو CH340)، أو جرّب بورت USB تاني."]],
+  open: [[/in use|busy|InvalidState|Failed to open|NetworkError/i, "المنفذ محجوز. اقفل Arduino IDE وأي Serial Monitor وأي تبويب تاني بيستخدم البورد، وافصل الكابل ووصله تاني."]],
+  boot: [[/./, "ده مش خطأ، بس بيوضح اللي البورد بيطبعه."]],
+  connect: [
+    [/Failed to connect|No serial data|Timed out|Wrong boot|Invalid head/i, "الشريحة مردتش على الـ bootloader. ده أشهر سبب إن الكود مش بيترفع. جرّب بالترتيب:\n١) امسك زرار BOOT في البورد، دوس \"شخّص المشكلة\" تاني، وسيب BOOT لما يبدأ يقول Connecting.\n٢) بدّل الكابل بكابل داتا قصير وجيد، ووصّله مباشرة في اللابتوب من غير هب.\n٣) نزّل درايفر CP210x أو CH340 حسب شريحة البورد.\n٤) لو البورد فيه كابسيتور أو أجهزة موصلة على GPIO0/EN/TX/RX افصلها.\n٥) لو البورد بياخد كهربا ضعيفة (ريسيت متكرر في الرسائل) جرّب بورت تاني أو هب بكهربا."],
+    [/in use|busy|InvalidState/i, "المنفذ محجوز من برنامج تاني. اقفل Arduino IDE."]
+  ],
+  chip: [[/./, "الشريحة اتصلت بس مقدرتش تقرا معلوماتها. جرّب كابل تاني أو سرعة أقل."]],
+  flash: [[/./, "الفلاش مردّش صح. ممكن يكون مشكلة هاردوير في الفلاش أو كهربا ضعيفة."]],
+  mac: [[/./, "مقدرتش أقرا MAC. غالباً مشكلة اتصال متقطع."]],
+  sec: [[/./, "مقدرتش أقرا حالة الحماية. مش بيمنع الرفع بحد ذاته."]],
+  ptable: [[/./, "مقدرتش أقرا الفلاش. لو الاتصال تمام فالأرجح الفلاش نفسه أو الكهربا فيه مشكلة، أو الشريحة محمية ضد القراءة."]],
+  fw: [[/./, "مقدرتش أقرا محتوى الفلاش."]]
+};
+function explain(id, msg) {
+  for (const [re, txt] of (EXPLAIN[id] || [])) if (re.test(msg)) return txt;
+  return "";
+}
+function analyzeBoot(text) {
+  const notes = [];
+  if (!text.trim()) { notes.push("مفيش أي رسايل: البورد ممكن مش بيطبع على Serial، أو السرعة غلط، أو الكود الحالي فاضي."); return notes; }
+  const bad = (text.match(/[\uFFFD]/g) || []).length;
+  if (bad > text.length * 0.1) notes.push("رموز غريبة كتير: غالباً السرعة (baud) غلط. جرّب 115200 أو غيّرها لنفس اللي في الكود.");
+  if (/rst:0x[0-9a-f]+ \(?(TG\d?WDT|RTCWDT|SW_CPU|BROWNOUT)/i.test(text) || /Brownout/i.test(text)) notes.push("Brownout أو watchdog: كهربا ضعيفة أو الكود بيعمل ريسيت. جرّب كابل أحسن أو منفذ تاني.");
+  if (/Guru Meditation|Backtrace|abort\(\)/i.test(text)) notes.push("الكود الحالي على البورد بيعمل crash (Guru Meditation). ده مش بيمنع الرفع، لكن الكود محتاج تصليح.");
+  if (/boot:|ets Jun|rst:0x/.test(text)) {
+    const n = (text.match(/rst:0x/g) || []).length;
+    if (n >= 3) notes.push("البورد بيعمل ريسيت متكرر (boot loop). ممكن يمنع الاتصال بالـ bootloader: امسك BOOT لحظة الاتصال.");
+  }
+  if (/invalid header|flash read err|No bootable app|ets_main|csum err|invalid segment/i.test(text)) notes.push("الفلاش فيه كود تالف أو ناقص. المسح الكامل ثم رفع كود جديد غالباً بيصلحها.");
+  if (/waiting for download/i.test(text)) notes.push("البورد في وضع download (GPIO0 مضغوط أو واصل بأرضي). سيب BOOT واعمل ريسيت.");
+  return notes;
+}
+function drawSteps(res) {
+  $("steps").innerHTML = "";
+  for (const [id, title] of STEPS) {
+    const r = res[id]; const d = document.createElement("div");
+    d.className = "step " + (r ? r.state : "skip");
+    const icon = !r ? "–" : r.state === "ok" ? "✔" : r.state === "fail" ? "✘" : r.state === "run" ? "…" : "–";
+    d.innerHTML = "<b></b><div class='info'></div><div class='err'></div><div class='why'></div>";
+    d.querySelector("b").textContent = icon + " " + title;
+    if (r) { d.querySelector(".info").textContent = r.info || ""; d.querySelector(".err").textContent = r.err || ""; d.querySelector(".why").textContent = r.why || ""; }
+    $("steps").appendChild(d);
+  }
+}
+function esc(s){return String(s)}
+let lastReport = "";
+function buildReport(ctx, res) {
+  const L = [];
+  L.push("=== تقرير تشخيص ESP32 ===");
+  L.push("الوقت: " + new Date().toString());
+  L.push("المتصفح: " + navigator.userAgent);
+  L.push("النظام: " + (navigator.userAgentData ? navigator.userAgentData.platform : navigator.platform));
+  L.push("Web Serial: " + ("serial" in navigator ? "مدعوم" : "غير مدعوم"));
+  L.push("المنفذ (USB VID:PID): " + (ctx.vidpid || "غير معروف"));
+  L.push("السرعة (baud) في الكونسول: " + ctx.baud + " ، السرعة في esptool: 115200");
+  L.push("الشريحة: " + (ctx.chip || "غير معروفة"));
+  if (ctx.desc) L.push("وصف الشريحة: " + ctx.desc);
+  if (ctx.features) L.push("المميزات: " + ctx.features);
+  if (ctx.crystal) L.push("الكريستال: " + ctx.crystal);
+  if (ctx.flashid) L.push("Flash ID: " + ctx.flashid + (ctx.flashsize ? " ، الحجم: " + ctx.flashsize : ""));
+  if (ctx.mac) L.push("MAC: " + ctx.mac);
+  if (ctx.sec) L.push("الحماية/eFuse: " + ctx.sec + (ctx.secnote ? " (" + ctx.secnote + ")" : ""));
+  if (ctx.pt && ctx.pt.entries.length) { L.push("جدول الأقسام:"); ctx.pt.entries.forEach(e => L.push("  " + e.name + " [" + e.type + "/" + e.sub + "] offset " + hx(e.off) + " size " + hx(e.size))); }
+  if (ctx.fwinfo) L.push("محتوى الفلاش: " + ctx.fwinfo + " => " + ctx.fwverdict);
+  L.push("");
+  L.push("--- الخطوات ---");
+  for (const [id, title] of STEPS) {
+    const r = res[id];
+    L.push((r ? (r.state === "ok" ? "[PASS] " : r.state === "fail" ? "[FAIL] " : "[SKIP] ") : "[SKIP] ") + title + (r && r.info ? " : " + r.info : ""));
+    if (r && r.err) L.push("   خطأ بالنص: " + r.err.replace(/\n/g, "\n   "));
+  }
+  L.push("");
+  L.push("--- رسائل البورد بعد الريسيت (أول 1500 حرف) ---");
+  L.push(ctx.bootText ? ctx.bootText.slice(0, 1500) : "(فاضي)");
+  if (ctx.afterText) { L.push(""); L.push("--- رسائل البورد بعد الاتصال (أول 800 حرف) ---"); L.push(ctx.afterText.slice(0, 800)); }
+  L.push("");
+  L.push("--- سجل esptool الكامل ---");
+  L.push(ctx.espLog.trim() || "(فاضي)");
+  return L.join("\n");
+}
+async function listen(ms) {
+  rxCap = [];
+  await sleep(ms);
+  const chunks = rxCap; rxCap = null;
+  const total = chunks.reduce((a, c) => a + c.length, 0), all = new Uint8Array(total); let o = 0;
+  for (const c of chunks) { all.set(c, o); o += c.length; }
+  return new TextDecoder().decode(all);
+}
+async function pulseReset() {
+  try { await port.setSignals({ dataTerminalReady: false, requestToSend: true }); await sleep(120); await port.setSignals({ dataTerminalReady: false, requestToSend: false }); } catch {}
+}
+
+const PT_TYPES = {0: "app", 1: "data"};
+const PT_SUB = {0: {0: "factory", 0x10: "ota_0", 0x11: "ota_1", 0x12: "ota_2", 0x13: "ota_3", 0x20: "test"},
+  1: {0: "ota", 1: "phy", 2: "nvs", 3: "coredump", 4: "nvs_keys", 5: "efuse_em", 0x80: "esphttpd", 0x81: "fat", 0x82: "spiffs", 0x83: "littlefs"}};
+function parsePT(buf) {
+  const out = []; const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  let md5 = false;
+  for (let o = 0; o + 32 <= buf.length; o += 32) {
+    const magic = dv.getUint16(o, true);
+    if (magic === 0xEBEB) { md5 = true; break; }
+    if (magic !== 0x50AA) break;
+    const type = buf[o + 2], sub = buf[o + 3], off = dv.getUint32(o + 4, true), size = dv.getUint32(o + 8, true);
+    let name = ""; for (let i = 0; i < 16 && buf[o + 12 + i]; i++) name += String.fromCharCode(buf[o + 12 + i]);
+    out.push({ name, type: PT_TYPES[type] || "0x" + type.toString(16), sub: (PT_SUB[type] && PT_SUB[type][sub]) || "0x" + sub.toString(16), off, size });
+  }
+  return { entries: out, md5 };
+}
+const hx = n => "0x" + n.toString(16);
+function popcount(n) { let c = 0; while (n) { c += n & 1; n >>>= 1; } return c; }
+function kind(buf) {
+  if (buf.every(b => b === 0xFF)) return "blank";
+  if (buf.every(b => b === 0x00)) return "zeros";
+  if (buf[0] === 0xE9) return "image";
+  return "other";
+}
+function hexhead(buf, n = 16) { return Array.from(buf.slice(0, n)).map(b => b.toString(16).padStart(2, "0")).join(" "); }
+async function diagnose() {
+  if (busy) return;
+  const res = {}; const ctx = { baud: $("baud").value, espLog: "" };
+  const set = (id, state, info, err) => { res[id] = { state, info, err: err ? String(err) : "", why: state === "fail" ? explain(id, String(err)) : "" }; drawSteps(res); };
+  $("repbox").style.display = "none"; showBad("");
+  drawSteps(res);
+  // 1 env
+  set("env", "ok", "serial" in navigator ? "Web Serial مدعوم" : "");
+  if (!("serial" in navigator)) { set("env", "fail", "", "navigator.serial is undefined"); res.env.why = "افتح الصفحة من Chrome أو Edge على كمبيوتر."; return finish(ctx, res); }
+  // 2 port: must be requested straight from the click gesture
+  try {
+    if (port && !busy) { await closeConsole(); port = null; }
+    port = await navigator.serial.requestPort();
+    const i = port.getInfo ? port.getInfo() : {};
+    ctx.vidpid = i.usbVendorId != null ? i.usbVendorId.toString(16) + ":" + (i.usbProductId || 0).toString(16) : "";
+    set("port", "ok", ctx.vidpid ? "VID:PID " + ctx.vidpid : "اتختار");
+  } catch (e) { port = null; set("port", "fail", "", e.name + ": " + e.message); return finish(ctx, res); }
+  busy = true; ui();
+  try {
+    // 3 open
+    try { await openConsole(); set("open", "ok", ctx.baud + " baud"); }
+    catch (e) { set("open", "fail", "", e.name + ": " + e.message); return finish(ctx, res); }
+    // 4 boot output after a reset
+    set("boot", "run", "بنعمل ريسيت ونسمع 4 ثواني...");
+    rxCap = []; await pulseReset(); ctx.bootText = await listen(4000);
+    const notes = analyzeBoot(ctx.bootText);
+    set("boot", "ok", ctx.bootText.trim() ? "اتقرا " + ctx.bootText.length + " حرف" : "مفيش رسايل");
+    res.boot.why = notes.join("\n"); if (notes.length) res.boot.state = "ok"; drawSteps(res);
+    // 5-8 esptool
+    await closeConsole();
+    const term = { clean() {}, writeLine: s => { ctx.espLog += s + "\n"; log(s); }, write: s => { ctx.espLog += s; logEl.textContent += s; } };
+    let transport, loader;
+    try {
+      set("connect", "run", "بنكلم الـ bootloader...");
+      transport = new Transport(port, false);
+      loader = new ESPLoader({ transport, baudrate: 115200, romBaudrate: 115200, terminal: term });
+      ctx.chip = await loader.main();
+      set("connect", "ok", "اتصل: " + ctx.chip);
+    } catch (e) {
+      set("connect", "fail", "", (e.name || "Error") + ": " + (e.message || e));
+      ["chip", "flash", "mac", "sec", "ptable", "fw"].forEach(k => res[k] = { state: "skip", info: "اتخطّت لأن الاتصال فشل" }); drawSteps(res);
+      try { await transport.disconnect(); } catch {}
+      try { await openConsole(); } catch {}
+      return finish(ctx, res);
+    }
+    const attempt = async (id, fn) => { try { const info = await fn(); set(id, "ok", info); } catch (e) { set(id, "fail", "", (e.name || "Error") + ": " + (e.message || e)); } };
+    await attempt("chip", async () => {
+      ctx.desc = await loader.chip.getChipDescription(loader);
+      ctx.features = (await loader.chip.getChipFeatures(loader)).join(", ");
+      ctx.crystal = (await loader.chip.getCrystalFreq(loader)) + " MHz";
+      return ctx.desc + " | " + ctx.features + " | " + ctx.crystal;
+    });
+    await attempt("flash", async () => {
+      const id = await loader.readFlashId(); ctx.flashid = "0x" + id.toString(16);
+      let sz = ""; try { sz = (await loader.getFlashSize()) / 1024 + " KB"; ctx.flashsize = sz; } catch {}
+      if (/^0x(0|ffffff)$/i.test(ctx.flashid)) throw new Error("Flash ID = " + ctx.flashid + " (الفلاش مش بيرد)");
+      return ctx.flashid + (sz ? " | " + sz : "");
+    });
+    await attempt("mac", async () => { ctx.mac = await loader.chip.readMac(loader); return ctx.mac; });
+    await attempt("sec", async () => {
+      const lines = [];
+      try {
+        const si = await loader.getSecurityInfo();
+        const on = Object.entries(si.parsedFlags).filter(([, v]) => v).map(([k]) => k);
+        lines.push("flags: " + (on.length ? on.join(", ") : "لا يوجد حماية مفعلة") + " | flash_crypt_cnt=" + si.flashCryptCnt);
+        ctx.secnote = (si.parsedFlags.SECURE_BOOT_EN ? "Secure Boot مفعل. " : "") + (popcount(si.flashCryptCnt) % 2 ? "Flash Encryption مفعل. " : "");
+      } catch (e) {
+        // original ESP32 does not implement GET_SECURITY_INFO: read eFuse block 0 word 0 directly
+        if (/ESP32/.test(ctx.chip) && !/ESP32-(S|C|H|P)/.test(ctx.chip)) {
+          const w0 = await loader.readReg(0x3FF5A000);
+          const rdDis = (w0 >>> 16) & 0xF, crypt = (w0 >>> 20) & 0x7F;
+          lines.push("RD_DIS(read-protect)=0x" + rdDis.toString(16) + " | FLASH_CRYPT_CNT=" + crypt);
+          ctx.secnote = (popcount(crypt) % 2 ? "Flash Encryption مفعل (ممكن يمنع قراءة الفلاش ورفع كود عادي). " : "") + (rdDis ? "فيه eFuse blocks محمية ضد القراءة. " : "");
+        } else throw new Error("GET_SECURITY_INFO غير مدعوم: " + (e.message || e));
+      }
+      ctx.sec = lines.join(" ; ");
+      return ctx.sec + (ctx.secnote ? " | " + ctx.secnote : " | مفيش حماية مفعلة");
+    });
+    let flashReadable = true;
+    await attempt("ptable", async () => {
+      let buf;
+      try { buf = await loader.readFlash(0x8000, 0x1000); } catch (e) { flashReadable = false; throw e; }
+      const pt = parsePT(buf); ctx.pt = pt;
+      if (!pt.entries.length) { const k = kind(buf); throw new Error("مفيش جدول أقسام صالح عند 0x8000 (" + (k === "blank" ? "الفلاش فاضي = كله FF" : "بيانات غير معروفة: " + hexhead(buf)) + ")"); }
+      return pt.entries.map(e => e.name + " [" + e.type + "/" + e.sub + "] @" + hx(e.off) + " size " + hx(e.size)).join("\n") + (pt.md5 ? "\n(فيه MD5)" : "");
+    });
+    await attempt("fw", async () => {
+      if (!flashReadable) throw new Error("اتخطّت: قراءة الفلاش فشلت في الخطوة اللي قبلها");
+      const blAddr = /ESP32-(S3|C\d|H2|P4)/.test(ctx.chip) ? 0 : 0x1000;
+      const app = (ctx.pt && ctx.pt.entries.find(e => e.type === "app")) ? ctx.pt.entries.find(e => e.type === "app").off : 0x10000;
+      const rd = async a => await loader.readFlash(a, 0x1000);
+      const bl = await rd(blAddr), ap = await rd(app);
+      const kb = kind(bl), ka = kind(ap);
+      ctx.fwinfo = "bootloader@" + hx(blAddr) + ": " + kb + " (" + hexhead(bl) + ") ; app@" + hx(app) + ": " + ka + " (" + hexhead(ap) + ")";
+      const verdict = (kb === "blank" && ka === "blank") ? "الفلاش فاضي تماماً: البورد عمره ما اترفع عليه كود (أو اتمسح)."
+        : (kb === "image" && ka === "image") ? "الـ bootloader والتطبيق موجودين وهيدرهم سليم: الكود اترفع قبل كده. لو البورد بيفشل فالمشكلة في الكود نفسه أو الإعدادات، مش في الرفع."
+        : (kb === "image" && ka === "blank") ? "الـ bootloader موجود بس مفيش تطبيق: الرفع الأخير ما كملش أو اتعمل على أوفست غلط."
+        : (kb === "blank" && ka === "image") ? "فيه تطبيق بس مفيش bootloader: غالباً رفعت الملف الغلط أو على 0x0 بدل 0x10000 أو العكس."
+        : "المحتوى مش بالشكل المتوقع (ممكن Flash Encryption، أو أوفست مختلف، أو بيانات تالفة). انسخ التقرير وابعته.";
+      ctx.fwverdict = verdict;
+      if (kb === "other" || ka === "other") res.fw_note = verdict;
+      return ctx.fwinfo + "\n=> " + verdict;
+    });
+    try { await loader.after("hard_reset"); } catch {}
+    try { await transport.disconnect(); } catch {}
+    // 9 after
+    try { await openConsole(); rxCap = []; ctx.afterText = await listen(3000); set("after", "ok", ctx.afterText.trim() ? "اتقرا " + ctx.afterText.length + " حرف" : "مفيش رسايل"); }
+    catch (e) { set("after", "fail", "", e.name + ": " + e.message); }
+  } finally { busy = false; ui(); }
+  finish(ctx, res);
+}
+function finish(ctx, res) {
+  busy = false; ui(); rxCap = null;
+  for (const [id] of STEPS) if (!res[id]) res[id] = { state: "skip", info: "اتخطّت" };
+  drawSteps(res);
+  const ok = STEPS.filter(([id]) => res[id].state === "ok").length, fail = STEPS.filter(([id]) => res[id].state === "fail").length;
+  lastReport = buildReport(ctx, res);
+  $("report").textContent = lastReport; $("repbox").style.display = "block";
+  $("repmsg").textContent = fail ? ("فيه " + fail + " خطوة فشلت. انسخ التقرير وابعته للمساعد.") : "كل الخطوات نجحت. لو لسه الرفع بيفشل، ابعت التقرير برضو.";
+  if ($("aion").checked && $("aikey").value.trim()) runAI();
+  ui();
+}
+$("diagbtn").onclick = diagnose;
+$("repcopy").onclick = async () => {
+  try { await navigator.clipboard.writeText(lastReport); $("repmsg").textContent = "اتنسخ. الصقه في الشات."; }
+  catch { const r = document.createRange(); r.selectNodeContents($("report")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); $("repmsg").textContent = "حدد النص وانسخه يدوي (Ctrl+C)."; }
+};
+$("repshare").onclick = async () => {
+  if (navigator.share) { try { await navigator.share({ title: "تقرير ESP32", text: lastReport }); } catch {} }
+  else { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([lastReport], { type: "text/plain" })); a.download = "esp32-report.txt"; a.click(); $("repmsg").textContent = "المشاركة مش مدعومة هنا فنزّلت التقرير كملف txt."; }
+};
+// Optional AI (off by default). Settings live only in this browser; nothing is in the repo.
+const AIK = "esp32tool.ai";
+try { const sv = JSON.parse(localStorage.getItem(AIK) || "null"); if (sv) { $("aiurl").value = sv.url || ""; $("aimodel").value = sv.model || ""; $("aikey").value = sv.key || ""; $("airem").checked = true; } } catch {}
+function aiSave() {
+  try { if ($("airem").checked) localStorage.setItem(AIK, JSON.stringify({ url: $("aiurl").value, model: $("aimodel").value, key: $("aikey").value })); else localStorage.removeItem(AIK); } catch {}
+}
+["aiurl", "aimodel", "aikey", "airem"].forEach(i => $(i).addEventListener("change", aiSave));
+$("aion").onchange = () => { $("aifields").style.display = $("aion").checked ? "block" : "none"; };
+async function runAI() {
+  const out = $("aiout"), st = $("aistate");
+  if (!$("aion").checked) return;
+  const key = $("aikey").value.trim(), base = $("aiurl").value.trim().replace(/\/+$/, ""), model = $("aimodel").value.trim();
+  out.style.display = "block";
+  if (!key) { out.textContent = "التحليل بالـAI محتاج مفتاح API. اكتبه فوق، أو انسخ التقرير وابعته للمساعد."; return; }
+  if (!/^https:\/\//.test(base) || !model) { out.textContent = "اكتب عنوان يبدأ بـ https:// واسم الموديل."; return; }
+  if (!lastReport) { out.textContent = "شغّل التشخيص الأول."; return; }
+  out.textContent = "جاري التحليل..."; st.textContent = "التقرير بيتبعت دلوقتي إلى: " + new URL(base).host;
+  try {
+    const r = await fetch(base + "/chat/completions", { method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + key },
+      body: JSON.stringify({ model, messages: [
+        { role: "system", content: "You are an ESP32 hardware/firmware debugging assistant. From the diagnostic report, state the most likely root cause of why code uploads fail and give short numbered fixes. Say what is uncertain. Answer in Egyptian Arabic." },
+        { role: "user", content: lastReport } ] }) });
+    const j = await r.json();
+    out.textContent = j.choices && j.choices[0] && j.choices[0].message ? j.choices[0].message.content : ("رد غير متوقع من الخدمة (" + r.status + "): " + JSON.stringify(j).slice(0, 500));
+  } catch (e) { out.textContent = "فشل الطلب: " + e.message + "\n(ممكن الخدمة مش بتسمح بالطلبات من المتصفح CORS.)"; }
+}
+$("aigo").onclick = runAI;
+
 ui();
 </script>
 </body></html>
